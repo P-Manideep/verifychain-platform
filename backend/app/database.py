@@ -1,26 +1,26 @@
 from sqlalchemy import create_engine
-from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.orm import sessionmaker
-import os
-from dotenv import load_dotenv
+from sqlalchemy.orm import declarative_base, sessionmaker
 
-load_dotenv()
+from .config import settings
 
-# For development, use SQLite if PostgreSQL not available
-DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./verifychain.db")
+DATABASE_URL = settings.database_url
 
-# Fix for PostgreSQL URL (Railway/Heroku compatibility)
+# Normalize postgres:// to postgresql:// for SQLAlchemy 2.x (Neon/Render/Railway)
 if DATABASE_URL.startswith("postgres://"):
     DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
 
+is_sqlite = DATABASE_URL.startswith("sqlite")
+
 engine = create_engine(
     DATABASE_URL,
-    connect_args={"check_same_thread": False} if "sqlite" in DATABASE_URL else {}
+    connect_args={"check_same_thread": False} if is_sqlite else {},
+    pool_pre_ping=not is_sqlite,
 )
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 Base = declarative_base()
+
 
 def get_db():
     """Dependency for database sessions"""

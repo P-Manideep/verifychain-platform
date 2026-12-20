@@ -1,487 +1,451 @@
-import React, { useState, useEffect } from 'react';
-import { blockchainAPI } from '../../services/api';
+import React, { useCallback, useEffect, useState } from 'react';
 import toast from 'react-hot-toast';
+import {
+  AlertTriangle,
+  Boxes,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  FlaskConical,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  ShieldCheck,
+} from 'lucide-react';
+import { blockchainAPI } from '../../services/api';
+import { BlockRecord, BlockchainInfo } from '../../types';
+import { sha256String, truncateHash } from '../../lib/crypto';
 
-interface Block {
-  index: number;
-  timestamp: string;
-  data: any;
-  previous_hash: string;
-  hash: string;
-  nonce: number;
+interface SimulatedBlock extends BlockRecord {
+  simValid: boolean;
+  simBrokenReason?: string;
 }
 
-interface BlockchainInfo {
-  total_blocks: number;
-  difficulty: number;
-  latest_block_hash: string;
-  is_valid: boolean;
+function canonicalBlockPayload(block: BlockRecord): string {
+  const sortKeys = (obj: unknown): unknown => {
+    if (Array.isArray(obj)) return obj.map(sortKeys);
+    if (obj && typeof obj === 'object') {
+      return Object.keys(obj as Record<string, unknown>)
+        .sort()
+        .reduce<Record<string, unknown>>((acc, k) => {
+          acc[k] = sortKeys((obj as Record<string, unknown>)[k]);
+          return acc;
+        }, {});
+    }
+    return obj;
+  };
+  return JSON.stringify(
+    sortKeys({
+      index: block.index,
+      timestamp: block.timestamp,
+      data: block.data,
+      previous_hash: block.previous_hash,
+      nonce: block.nonce,
+    })
+  );
 }
 
 const NewBlockchainExplorer: React.FC = () => {
-  const [blocks, setBlocks] = useState<Block[]>([]);
-  const [blockchainInfo, setBlockchainInfo] = useState<BlockchainInfo | null>(null);
+  const [blocks, setBlocks] = useState<BlockRecord[]>([]);
+  const [info, setInfo] = useState<BlockchainInfo | null>(null);
   const [loading, setLoading] = useState(true);
-  const [expandedBlock, setExpandedBlock] = useState<number | null>(null);
   const [validating, setValidating] = useState(false);
+  const [expandedBlock, setExpandedBlock] = useState<number | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
 
-  useEffect(() => {
-    loadBlockchain();
-  }, []);
+  // Interactive Tamper Simulator state (client-side only)
+  const [tamperMode, setTamperMode] = useState(false);
+  const [simBlocks, setSimBlocks] = useState<SimulatedBlock[]>([]);
 
-  const loadBlockchain = async () => {
+  const loadBlockchain = useCallback(async (q?: string) => {
     setLoading(true);
     try {
       const [blocksRes, infoRes] = await Promise.all([
-        blockchainAPI.getBlocks(20, 0),
+        blockchainAPI.getBlocks(50, 0, q),
         blockchainAPI.getInfo(),
       ]);
-
       setBlocks(blocksRes.data);
-      setBlockchainInfo(infoRes.data);
-    } catch (error: any) {
+      setInfo(infoRes.data);
+    } catch {
       toast.error('Failed to load blockchain');
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    void loadBlockchain();
+  }, [loadBlockchain]);
 
   const handleValidate = async () => {
     setValidating(true);
     try {
-      const response = await blockchainAPI.validate();
-      if (response.data.is_valid) {
-        toast.success('Blockchain is valid! ✅');
+      const res = await blockchainAPI.validate();
+      if (res.data.is_valid) {
+        toast.success(`Chain valid across all ${res.data.total_blocks} blocks`);
       } else {
-        toast.error('Blockchain integrity compromised!');
+        toast.error('Blockchain integrity check failed!');
       }
-    } catch (error) {
-      toast.error('Validation failed');
+      void loadBlockchain(searchQuery);
+    } catch {
+      toast.error('Validation request failed');
     } finally {
       setValidating(false);
     }
   };
 
-  const toggleBlock = (index: number) => {
-    setExpandedBlock(expandedBlock === index ? null : index);
+  const handleSearchSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setTamperMode(false);
+    void loadBlockchain(searchQuery);
   };
 
-  if (loading) {
-    return (
-      <div style={{ textAlign: 'center', padding: '60px' }}>
-        <div style={{
-          width: '48px',
-          height: '48px',
-          border: '4px solid rgba(59, 130, 246, 0.3)',
-          borderTopColor: '#3b82f6',
-          borderRadius: '50%',
-          margin: '0 auto 16px',
-          animation: 'spin 0.8s linear infinite'
-        }}></div>
-        <p style={{ color: '#9ca3af' }}>Loading blockchain...</p>
-      </div>
-    );
-  }
+  const recomputeSimulation = async (ascBlocks: BlockRecord[], difficulty: number) => {
+    const target = '0'.repeat(difficulty);
+    const updated: SimulatedBlock[] = [];
+
+    for (let i = 0; i < ascBlocks.length; i++) {
+      const b = { ...ascBlocks[i] };
+      let brokenReason: string | undefined;
+
+      if (i > 0) {
+        const prev = updated[i - 1];
+        if (b.previous_hash !== prev.hash) {
+          brokenReason = `Previous hash mismatch (expected ${truncateHash(prev.hash, 8, 6)})`;
+        }
+      }
+
+      const expectedHash = await sha256String(canonicalBlockPayload(b));
+      if (!brokenReason && b.hash !== expectedHash) {
+        brokenReason = 'Stored hash does not match tampered payload';
+      } else if (!brokenReason && !b.hash.startsWith(target)) {
+        brokenReason = `Proof-of-Work invalid (hash does not start with "${target}")`;
+      }
+
+      // If this block was edited, cascade its recomputed hash forward so downstream blocks break visibly
+      if (b.hash !== expectedHash) {
+        b.hash = expectedHash;
+      }
+
+      updated.push({
+        ...b,
+        simValid: !brokenReason,
+        simBrokenReason: brokenReason,
+      });
+    }
+    setSimBlocks([...updated].reverse());
+  };
+
+  const enterTamperMode = () => {
+    if (searchQuery.trim()) {
+      setSearchQuery('');
+      toast('Showing full chain for Tamper Simulator');
+      void loadBlockchain();
+    }
+    const asc = [...blocks].sort((a, b) => a.index - b.index);
+    setSimBlocks(asc.map((b) => ({ ...b, simValid: true })).reverse());
+    setTamperMode(true);
+  };
+
+  const handleTamperEdit = async (blockIndex: number, newFilenameOrMsg: string) => {
+    const asc = [...simBlocks]
+      .sort((a, b) => a.index - b.index)
+      .map((b) => {
+        if (b.index !== blockIndex) return b;
+        const nextData = { ...b.data };
+        if ('filename' in nextData) {
+          nextData.filename = newFilenameOrMsg;
+        } else {
+          nextData.message = newFilenameOrMsg;
+        }
+        return { ...b, data: nextData };
+      });
+    await recomputeSimulation(asc, info?.difficulty ?? 4);
+  };
+
+  const copyText = (val: string) => {
+    void navigator.clipboard.writeText(val);
+    toast.success('Hash copied');
+  };
+
+  const displayedBlocks: SimulatedBlock[] = tamperMode
+    ? simBlocks
+    : blocks.map((b) => ({ ...b, simValid: true }));
+
+  const anyBroken = tamperMode && simBlocks.some((b) => !b.simValid);
 
   return (
-    <>
-      <style>{`
-        @keyframes slideUp {
-          from { opacity: 0; transform: translateY(20px); }
-          to { opacity: 1; transform: translateY(0); }
-        }
-        @keyframes fadeIn {
-          from { opacity: 0; }
-          to { opacity: 1; }
-        }
-        .block-card {
-          transition: all 0.3s;
-        }
-        .block-card:hover {
-          transform: translateY(-2px);
-          box-shadow: 0 10px 30px rgba(59, 130, 246, 0.2);
-        }
-      `}</style>
-
-      <div style={{ animation: 'slideUp 0.5s ease-out' }}>
-        {/* Blockchain Stats */}
-        {blockchainInfo && (
-          <div style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
-            gap: '16px',
-            marginBottom: '32px'
-          }}>
-            <div style={{
-              background: 'rgba(59, 130, 246, 0.1)',
-              border: '1px solid rgba(59, 130, 246, 0.2)',
-              borderRadius: '12px',
-              padding: '20px',
-              textAlign: 'center'
-            }}>
-              <p style={{ fontSize: '12px', color: '#9ca3af', marginBottom: '8px', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                Total Blocks
-              </p>
-              <p style={{ fontSize: '32px', fontWeight: '700', color: '#3b82f6' }}>
-                {blockchainInfo.total_blocks}
-              </p>
+    <div className="space-y-6">
+      {/* Stats Row */}
+      {info && (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-4">
+            <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+              Total Blocks
             </div>
-
-            <div style={{
-              background: 'rgba(139, 92, 246, 0.1)',
-              border: '1px solid rgba(139, 92, 246, 0.2)',
-              borderRadius: '12px',
-              padding: '20px',
-              textAlign: 'center'
-            }}>
-              <p style={{ fontSize: '12px', color: '#9ca3af', marginBottom: '8px', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                Difficulty
-              </p>
-              <p style={{ fontSize: '32px', fontWeight: '700', color: '#8b5cf6' }}>
-                {blockchainInfo.difficulty}
-              </p>
-            </div>
-
-            <div style={{
-              background: blockchainInfo.is_valid ? 'rgba(16, 185, 129, 0.1)' : 'rgba(239, 68, 68, 0.1)',
-              border: `1px solid ${blockchainInfo.is_valid ? 'rgba(16, 185, 129, 0.2)' : 'rgba(239, 68, 68, 0.2)'}`,
-              borderRadius: '12px',
-              padding: '20px',
-              textAlign: 'center'
-            }}>
-              <p style={{ fontSize: '12px', color: '#9ca3af', marginBottom: '8px', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                Chain Status
-              </p>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}>
-                {blockchainInfo.is_valid ? (
-                  <>
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#10b981" strokeWidth="3">
-                      <polyline points="20 6 9 17 4 12"/>
-                    </svg>
-                    <p style={{ fontSize: '18px', fontWeight: '700', color: '#10b981' }}>Valid</p>
-                  </>
-                ) : (
-                  <>
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#ef4444" strokeWidth="3">
-                      <circle cx="12" cy="12" r="10"/>
-                      <line x1="15" y1="9" x2="9" y2="15"/>
-                      <line x1="9" y1="9" x2="15" y2="15"/>
-                    </svg>
-                    <p style={{ fontSize: '18px', fontWeight: '700', color: '#ef4444' }}>Invalid</p>
-                  </>
-                )}
-              </div>
-            </div>
-
-            <div style={{
-              background: 'rgba(245, 158, 11, 0.1)',
-              border: '1px solid rgba(245, 158, 11, 0.2)',
-              borderRadius: '12px',
-              padding: '20px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center'
-            }}>
-              <button
-                onClick={handleValidate}
-                disabled={validating}
-                style={{
-                  padding: '10px 20px',
-                  background: validating ? 'rgba(107, 114, 128, 0.5)' : 'linear-gradient(135deg, #f59e0b, #d97706)',
-                  border: 'none',
-                  borderRadius: '8px',
-                  color: '#fff',
-                  fontSize: '14px',
-                  fontWeight: '600',
-                  cursor: validating ? 'not-allowed' : 'pointer',
-                  transition: 'all 0.3s',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px'
-                }}
-                onMouseEnter={(e) => !validating && (e.currentTarget.style.transform = 'scale(1.05)')}
-                onMouseLeave={(e) => e.currentTarget.style.transform = 'scale(1)'}
-              >
-                {validating ? (
-                  <>
-                    <div style={{
-                      width: '16px',
-                      height: '16px',
-                      border: '2px solid rgba(255, 255, 255, 0.3)',
-                      borderTopColor: '#fff',
-                      borderRadius: '50%',
-                      animation: 'spin 0.6s linear infinite'
-                    }}></div>
-                    Validating...
-                  </>
-                ) : (
-                  <>
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-                      <path d="M9 12l2 2 4-4"/>
-                    </svg>
-                    Validate Chain
-                  </>
-                )}
-              </button>
+            <div className="mt-1 text-2xl font-bold text-slate-900 dark:text-white">
+              {info.total_blocks}
             </div>
           </div>
-        )}
-
-        {/* Blocks List */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-          {blocks.map((block, index) => (
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-4">
+            <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+              PoW Difficulty
+            </div>
+            <div className="mt-1 text-2xl font-bold text-purple-600 dark:text-purple-400">
+              {info.difficulty} zeros
+            </div>
+          </div>
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-4">
+            <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+              Chain Status
+            </div>
             <div
-              key={block.index}
-              className="block-card"
-              style={{
-                background: block.index === 0 
-                  ? 'linear-gradient(135deg, rgba(16, 185, 129, 0.1), rgba(16, 185, 129, 0.05))'
-                  : 'rgba(17, 24, 39, 0.6)',
-                border: block.index === 0 
-                  ? '2px solid rgba(16, 185, 129, 0.3)'
-                  : '1px solid rgba(255, 255, 255, 0.1)',
-                borderRadius: '12px',
-                overflow: 'hidden',
-                animation: `fadeIn ${0.3 + index * 0.05}s ease-out`
-              }}
+              className={`mt-1 flex items-center gap-1.5 text-lg font-bold ${
+                anyBroken || !info.is_valid
+                  ? 'text-red-500'
+                  : 'text-emerald-600 dark:text-emerald-400'
+              }`}
             >
-              {/* Block Header */}
-              <div
-                onClick={() => toggleBlock(block.index)}
-                style={{
-                  padding: '20px',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  transition: 'background 0.3s'
-                }}
-                onMouseEnter={(e) => e.currentTarget.style.background = 'rgba(59, 130, 246, 0.05)'}
-                onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-                  {/* Block Icon */}
-                  <div style={{
-                    width: '48px',
-                    height: '48px',
-                    background: block.index === 0 
-                      ? 'rgba(16, 185, 129, 0.2)' 
-                      : 'rgba(59, 130, 246, 0.2)',
-                    borderRadius: '10px',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center'
-                  }}>
-                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke={block.index === 0 ? '#10b981' : '#3b82f6'} strokeWidth="2">
-                      <rect x="3" y="3" width="7" height="7"/>
-                      <rect x="14" y="3" width="7" height="7"/>
-                      <rect x="14" y="14" width="7" height="7"/>
-                      <rect x="3" y="14" width="7" height="7"/>
-                    </svg>
-                  </div>
-
-                  {/* Block Info */}
-                  <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '4px' }}>
-                      <h3 style={{ fontSize: '18px', fontWeight: '700', color: '#fff' }}>
-                        Block #{block.index}
-                      </h3>
-                      {block.index === 0 && (
-                        <span style={{
-                          padding: '4px 12px',
-                          background: 'rgba(16, 185, 129, 0.2)',
-                          border: '1px solid rgba(16, 185, 129, 0.3)',
-                          borderRadius: '6px',
-                          color: '#10b981',
-                          fontSize: '11px',
-                          fontWeight: '700',
-                          textTransform: 'uppercase',
-                          letterSpacing: '0.5px'
-                        }}>
-                          Genesis
-                        </span>
-                      )}
-                    </div>
-                    <p style={{ fontSize: '13px', color: '#9ca3af' }}>
-                      {new Date(block.timestamp).toLocaleString('en-US', {
-                        month: 'short',
-                        day: 'numeric',
-                        year: 'numeric',
-                        hour: '2-digit',
-                        minute: '2-digit',
-                        second: '2-digit'
-                      })}
-                    </p>
-                  </div>
-                </div>
-
-                {/* Expand Icon */}
-                <div style={{
-                  transform: expandedBlock === block.index ? 'rotate(180deg)' : 'rotate(0deg)',
-                  transition: 'transform 0.3s'
-                }}>
-                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#9ca3af" strokeWidth="2">
-                    <polyline points="6 9 12 15 18 9"/>
-                  </svg>
-                </div>
-              </div>
-
-              {/* Block Details (Expandable) */}
-              {expandedBlock === block.index && (
-                <div style={{
-                  padding: '0 20px 20px 20px',
-                  borderTop: '1px solid rgba(255, 255, 255, 0.1)',
-                  animation: 'slideUp 0.3s ease-out'
-                }}>
-                  <div style={{ paddingTop: '20px' }}>
-                    {/* Block Hash */}
-                    <div style={{ marginBottom: '16px' }}>
-                      <p style={{
-                        fontSize: '11px',
-                        color: '#6b7280',
-                        marginBottom: '6px',
-                        textTransform: 'uppercase',
-                        letterSpacing: '0.5px',
-                        fontWeight: '600'
-                      }}>
-                        Block Hash
-                      </p>
-                      <p style={{
-                        fontSize: '13px',
-                        color: '#3b82f6',
-                        fontFamily: 'monospace',
-                        wordBreak: 'break-all',
-                        background: 'rgba(59, 130, 246, 0.05)',
-                        padding: '10px',
-                        borderRadius: '8px',
-                        border: '1px solid rgba(59, 130, 246, 0.1)'
-                      }}>
-                        {block.hash}
-                      </p>
-                    </div>
-
-                    {/* Previous Hash */}
-                    <div style={{ marginBottom: '16px' }}>
-                      <p style={{
-                        fontSize: '11px',
-                        color: '#6b7280',
-                        marginBottom: '6px',
-                        textTransform: 'uppercase',
-                        letterSpacing: '0.5px',
-                        fontWeight: '600'
-                      }}>
-                        Previous Hash
-                      </p>
-                      <p style={{
-                        fontSize: '13px',
-                        color: '#8b5cf6',
-                        fontFamily: 'monospace',
-                        wordBreak: 'break-all',
-                        background: 'rgba(139, 92, 246, 0.05)',
-                        padding: '10px',
-                        borderRadius: '8px',
-                        border: '1px solid rgba(139, 92, 246, 0.1)'
-                      }}>
-                        {block.previous_hash}
-                      </p>
-                    </div>
-
-                    {/* Nonce & Timestamp */}
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '12px', marginBottom: '16px' }}>
-                      <div style={{
-                        background: 'rgba(59, 130, 246, 0.05)',
-                        padding: '12px',
-                        borderRadius: '8px',
-                        border: '1px solid rgba(59, 130, 246, 0.1)'
-                      }}>
-                        <p style={{ fontSize: '11px', color: '#9ca3af', marginBottom: '4px' }}>Nonce</p>
-                        <p style={{ fontSize: '16px', fontWeight: '700', color: '#3b82f6' }}>
-                          {block.nonce.toLocaleString()}
-                        </p>
-                      </div>
-                      <div style={{
-                        background: 'rgba(139, 92, 246, 0.05)',
-                        padding: '12px',
-                        borderRadius: '8px',
-                        border: '1px solid rgba(139, 92, 246, 0.1)'
-                      }}>
-                        <p style={{ fontSize: '11px', color: '#9ca3af', marginBottom: '4px' }}>Timestamp</p>
-                        <p style={{ fontSize: '14px', fontWeight: '700', color: '#8b5cf6' }}>
-                          {new Date(block.timestamp).toLocaleTimeString()}
-                        </p>
-                      </div>
-                    </div>
-
-                    {/* Block Data */}
-                    <div>
-                      <p style={{
-                        fontSize: '11px',
-                        color: '#6b7280',
-                        marginBottom: '6px',
-                        textTransform: 'uppercase',
-                        letterSpacing: '0.5px',
-                        fontWeight: '600'
-                      }}>
-                        Block Data
-                      </p>
-                      <div style={{
-                        background: 'rgba(17, 24, 39, 0.8)',
-                        padding: '16px',
-                        borderRadius: '8px',
-                        border: '1px solid rgba(255, 255, 255, 0.05)',
-                        maxHeight: '300px',
-                        overflow: 'auto'
-                      }}>
-                        <pre style={{
-                          margin: 0,
-                          fontSize: '12px',
-                          color: '#e5e7eb',
-                          fontFamily: 'monospace',
-                          lineHeight: '1.6'
-                        }}>
-                          {JSON.stringify(block.data, null, 2)}
-                        </pre>
-                      </div>
-                    </div>
-                  </div>
-                </div>
+              {anyBroken || !info.is_valid ? (
+                <>
+                  <AlertTriangle className="h-5 w-5" /> Compromised
+                </>
+              ) : (
+                <>
+                  <CheckCircle2 className="h-5 w-5" /> Valid
+                </>
               )}
             </div>
-          ))}
-        </div>
-
-        {/* Load More Button (if needed) */}
-        {blocks.length >= 20 && (
-          <div style={{ marginTop: '24px', textAlign: 'center' }}>
-            <button
-              onClick={loadBlockchain}
-              style={{
-                padding: '12px 32px',
-                background: 'rgba(59, 130, 246, 0.1)',
-                border: '1px solid rgba(59, 130, 246, 0.3)',
-                borderRadius: '10px',
-                color: '#3b82f6',
-                fontSize: '14px',
-                fontWeight: '600',
-                cursor: 'pointer',
-                transition: 'all 0.3s'
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.background = 'rgba(59, 130, 246, 0.2)';
-                e.currentTarget.style.transform = 'translateY(-2px)';
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.background = 'rgba(59, 130, 246, 0.1)';
-                e.currentTarget.style.transform = 'translateY(0)';
-              }}
-            >
-              Refresh Blocks
-            </button>
           </div>
-        )}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-4">
+            <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+              Latest Hash
+            </div>
+            <div className="mt-2 font-mono text-xs text-slate-700 dark:text-slate-300 truncate">
+              {truncateHash(info.latest_block_hash, 10, 6)}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Controls Bar */}
+      <div className="flex flex-col md:flex-row gap-3 justify-between">
+        <form onSubmit={handleSearchSubmit} className="flex flex-1 max-w-lg gap-2">
+          <div className="relative flex-1">
+            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search blocks by filename, hash, uploader, or index..."
+              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-10 pr-4 py-2 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:border-blue-500 focus:outline-none"
+            />
+          </div>
+          <button
+            type="submit"
+            className="rounded-xl bg-slate-900 dark:bg-slate-800 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 dark:hover:bg-slate-700 transition"
+          >
+            Search
+          </button>
+        </form>
+
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={tamperMode ? () => setTamperMode(false) : enterTamperMode}
+            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition ${
+              tamperMode
+                ? 'bg-amber-500 text-slate-950 hover:bg-amber-400'
+                : 'border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20'
+            }`}
+          >
+            {tamperMode ? (
+              <>
+                <RotateCcw className="h-4 w-4" /> Exit Simulator
+              </>
+            ) : (
+              <>
+                <FlaskConical className="h-4 w-4" /> Tamper Simulator
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleValidate}
+            disabled={validating}
+            className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 transition"
+          >
+            <ShieldCheck className="h-4 w-4" />
+            {validating ? 'Validating...' : 'Validate Chain'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void loadBlockchain(searchQuery)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 px-3.5 py-2 text-sm font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            <RefreshCw className="h-4 w-4" />
+          </button>
+        </div>
       </div>
-    </>
+
+      {/* Tamper Simulator Notice */}
+      {tamperMode && (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-900 dark:text-amber-200">
+          <strong>Interactive Tamper Simulator Active (Local Only):</strong> Edit any block&apos;s
+          filename or message below to watch SHA-256 hashes immediately invalidate that block and
+          cascade red across every subsequent block in the chain. Real database state is untouched.
+        </div>
+      )}
+
+      {/* Blocks List */}
+      {loading ? (
+        <div className="py-12 text-center text-sm text-slate-500">Loading blockchain ledger...</div>
+      ) : displayedBlocks.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 p-10 text-center text-sm text-slate-500">
+          No blocks matched your search.
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {displayedBlocks.map((block) => {
+            const isExpanded = expandedBlock === block.index || tamperMode;
+            const blockType = String(block.data?.type || (block.index === 0 ? 'genesis' : 'document'));
+            const editableValue =
+              typeof block.data?.filename === 'string'
+                ? block.data.filename
+                : typeof block.data?.message === 'string'
+                ? block.data.message
+                : '';
+
+            return (
+              <div
+                key={block.index}
+                className={`rounded-2xl border p-4 sm:p-5 transition ${
+                  !block.simValid
+                    ? 'border-red-500 bg-red-500/5'
+                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70'
+                }`}
+              >
+                <div
+                  className="flex flex-wrap items-center justify-between gap-3 cursor-pointer"
+                  onClick={() => setExpandedBlock(isExpanded ? null : block.index)}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div
+                      className={`flex h-10 w-10 items-center justify-center rounded-xl font-mono text-sm font-bold shrink-0 ${
+                        !block.simValid
+                          ? 'bg-red-500 text-white'
+                          : blockType === 'revocation'
+                          ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                          : 'bg-blue-600/15 text-blue-600 dark:text-blue-400'
+                      }`}
+                    >
+                      #{block.index}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-slate-900 dark:text-white truncate">
+                          {blockType === 'genesis'
+                            ? 'Genesis Block'
+                            : blockType === 'revocation'
+                            ? `Revocation: ${String(block.data?.filename || '')}`
+                            : String(block.data?.filename || 'Document Block')}
+                        </span>
+                        <span className="rounded-md bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-[11px] font-mono text-slate-600 dark:text-slate-400">
+                          nonce {block.nonce}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        {new Date(block.timestamp).toLocaleString()} · Hash:{' '}
+                        <span className="font-mono">{truncateHash(block.hash, 12, 8)}</span>
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {!block.simValid ? (
+                      <span className="rounded-full bg-red-500/15 px-2.5 py-1 text-xs font-semibold text-red-500">
+                        Broken Link
+                      </span>
+                    ) : (
+                      <span className="hidden sm:inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2.5 py-1 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                        <Boxes className="h-3 w-3" /> Valid
+                      </span>
+                    )}
+                    {isExpanded ? (
+                      <ChevronUp className="h-4 w-4 text-slate-400" />
+                    ) : (
+                      <ChevronDown className="h-4 w-4 text-slate-400" />
+                    )}
+                  </div>
+                </div>
+
+                {!block.simValid && block.simBrokenReason && (
+                  <div className="mt-3 rounded-lg bg-red-500/10 px-3 py-2 text-xs font-medium text-red-600 dark:text-red-400">
+                    {block.simBrokenReason}
+                  </div>
+                )}
+
+                {isExpanded && (
+                  <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+                    {tamperMode && (
+                      <div>
+                        <label className="block text-[11px] font-semibold uppercase tracking-wider text-amber-600 dark:text-amber-400 mb-1">
+                          Tamper Test Input ({'filename' in block.data ? 'filename' : 'message'})
+                        </label>
+                        <input
+                          type="text"
+                          value={editableValue}
+                          onChange={(e) => void handleTamperEdit(block.index, e.target.value)}
+                          className="w-full rounded-lg border border-amber-500/40 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-white focus:border-amber-500 focus:outline-none"
+                        />
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                      <div className="rounded-lg bg-slate-50 dark:bg-slate-950 p-3 border border-slate-200 dark:border-slate-800">
+                        <div className="flex items-center justify-between mb-1 text-slate-500 font-semibold uppercase">
+                          <span>Block Hash</span>
+                          <button
+                            type="button"
+                            onClick={() => copyText(block.hash)}
+                            className="text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1"
+                          >
+                            <Copy className="h-3 w-3" /> Copy
+                          </button>
+                        </div>
+                        <p className="font-mono break-all text-slate-800 dark:text-slate-200">
+                          {block.hash}
+                        </p>
+                      </div>
+                      <div className="rounded-lg bg-slate-50 dark:bg-slate-950 p-3 border border-slate-200 dark:border-slate-800">
+                        <div className="mb-1 text-slate-500 font-semibold uppercase">
+                          Previous Hash
+                        </div>
+                        <p className="font-mono break-all text-slate-800 dark:text-slate-200">
+                          {block.previous_hash}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="rounded-lg bg-slate-50 dark:bg-slate-950 p-3 border border-slate-200 dark:border-slate-800">
+                      <div className="mb-1 text-[11px] font-semibold uppercase text-slate-500">
+                        Block Payload
+                      </div>
+                      <pre className="font-mono text-xs text-slate-800 dark:text-slate-300 overflow-x-auto">
+                        {JSON.stringify(block.data, null, 2)}
+                      </pre>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
   );
 };
 

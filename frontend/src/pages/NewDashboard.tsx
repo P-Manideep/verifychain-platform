@@ -1,478 +1,318 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import {
+  Boxes,
+  CheckCircle2,
+  ExternalLink,
+  FileText,
+  LayoutDashboard,
+  LogOut,
+  Moon,
+  ShieldCheck,
+  Sun,
+  UploadCloud,
+} from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
-import { useNavigate } from 'react-router-dom';
-import { documentAPI, blockchainAPI } from '../services/api';
+import { useTheme } from '../components/common/ThemeProvider';
+import { blockchainAPI, documentAPI } from '../services/api';
+import { DocumentRecord } from '../types';
 import NewUploadDocument from '../components/documents/NewUploadDocument';
 import NewVerifyDocument from '../components/documents/NewVerifyDocument';
 import NewBlockchainExplorer from '../components/blockchain/NewBlockchainExplorer';
+import MyDocuments from '../components/documents/MyDocuments';
 
-interface Stats {
-  totalBlocks: number;
-  myDocuments: number;
-  verified: number;
-}
+type TabKey = 'overview' | 'notarize' | 'documents' | 'verify' | 'explorer';
 
 const NewDashboard: React.FC = () => {
   const { user, logout } = useAuth();
+  const { theme, toggleTheme } = useTheme();
   const navigate = useNavigate();
-  const [activeTab, setActiveTab] = useState('overview');
-  const [stats, setStats] = useState<Stats>({ totalBlocks: 0, myDocuments: 0, verified: 0 });
+
+  const [activeTab, setActiveTab] = useState<TabKey>('overview');
+  const [documents, setDocuments] = useState<DocumentRecord[]>([]);
+  const [totalBlocks, setTotalBlocks] = useState(0);
+  const [chainValid, setChainValid] = useState(true);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    loadStats();
-  }, []);
-
-  const loadStats = async () => {
+  const loadData = useCallback(async () => {
     try {
-      const [blockchainInfo, documents] = await Promise.all([
+      const [infoRes, docsRes] = await Promise.all([
         blockchainAPI.getInfo(),
         documentAPI.getMyDocuments(),
       ]);
-
-      setStats({
-        totalBlocks: blockchainInfo.data.total_blocks,
-        myDocuments: documents.data.length,
-        verified: documents.data.filter((d: any) => d.is_verified).length,
-      });
-    } catch (error) {
-      console.error('Failed to load stats:', error);
+      setTotalBlocks(infoRes.data.total_blocks);
+      setChainValid(infoRes.data.is_valid);
+      setDocuments(docsRes.data);
+    } catch {
+      // Keep previous values on transient failure
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
 
   const handleLogout = () => {
     logout();
     navigate('/login');
   };
 
-  return (
-    <>
-      <style>{`
-        @keyframes slideDown {
-          from { opacity: 0; transform: translateY(-10px); }
-          to { opacity: 1; transform: translateY(0); }
-        }
-        @keyframes fadeIn {
-          from { opacity: 0; }
-          to { opacity: 1; }
-        }
-        @keyframes pulse {
-          0%, 100% { opacity: 1; }
-          50% { opacity: 0.5; }
-        }
-        .stat-card {
-          transition: all 0.3s;
-        }
-        .stat-card:hover {
-          transform: translateY(-4px);
-        }
-      `}</style>
+  const activeVerifiedCount = documents.filter((d) => d.is_verified && !d.is_revoked).length;
 
-      <div style={{
-        minHeight: '100vh',
-        background: '#000',
-        color: '#fff',
-        fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
-      }}>
-        {/* Top Navigation Bar */}
-        <nav style={{
-          background: 'rgba(17, 24, 39, 0.8)',
-          backdropFilter: 'blur(20px)',
-          borderBottom: '1px solid rgba(255, 255, 255, 0.1)',
-          padding: '16px 32px',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          position: 'sticky',
-          top: 0,
-          zIndex: 50
-        }}>
-          {/* Logo */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-            <div style={{
-              width: '40px',
-              height: '40px',
-              background: 'linear-gradient(135deg, #3b82f6, #8b5cf6)',
-              borderRadius: '10px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              transform: 'rotate(45deg)'
-            }}>
-              <svg style={{ transform: 'rotate(-45deg)' }} width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="2">
-                <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
-                <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
-              </svg>
+  const tabs: { key: TabKey; label: string; icon: React.ReactNode }[] = [
+    { key: 'overview', label: 'Overview', icon: <LayoutDashboard className="h-4 w-4" /> },
+    { key: 'notarize', label: 'Notarize', icon: <UploadCloud className="h-4 w-4" /> },
+    {
+      key: 'documents',
+      label: `My Documents (${documents.length})`,
+      icon: <FileText className="h-4 w-4" />,
+    },
+    { key: 'verify', label: 'Verify', icon: <ShieldCheck className="h-4 w-4" /> },
+    { key: 'explorer', label: 'Explorer', icon: <Boxes className="h-4 w-4" /> },
+  ];
+
+  return (
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+      {/* Top Navbar */}
+      <nav className="sticky top-0 z-40 border-b border-slate-200 dark:border-slate-800 bg-white/85 dark:bg-slate-950/85 backdrop-blur-md">
+        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 sm:px-6 py-3.5">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white shadow-sm">
+              <ShieldCheck className="h-5 w-5" />
             </div>
             <div>
-              <h1 style={{
-                fontSize: '20px',
-                fontWeight: '700',
-                background: 'linear-gradient(135deg, #fff, #3b82f6)',
-                WebkitBackgroundClip: 'text',
-                WebkitTextFillColor: 'transparent',
-                margin: 0
-              }}>
+              <h1 className="text-lg font-extrabold tracking-tight text-slate-900 dark:text-white leading-tight">
                 VerifyChain
               </h1>
-              <p style={{ fontSize: '11px', color: '#6b7280', margin: 0 }}>Enterprise Platform</p>
+              <p className="hidden sm:block text-[11px] text-slate-500">
+                Zero-Knowledge Notarization
+              </p>
             </div>
           </div>
 
-          {/* User Menu */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-            <div style={{
-              background: 'rgba(59, 130, 246, 0.1)',
-              padding: '8px 16px',
-              borderRadius: '8px',
-              border: '1px solid rgba(59, 130, 246, 0.2)'
-            }}>
-              <p style={{ fontSize: '13px', fontWeight: '600', margin: 0 }}>{user?.username}</p>
-              <p style={{ fontSize: '11px', color: '#6b7280', margin: 0 }}>{user?.email}</p>
-            </div>
-            <button
-              onClick={handleLogout}
-              style={{
-                padding: '10px 20px',
-                background: 'rgba(239, 68, 68, 0.1)',
-                border: '1px solid rgba(239, 68, 68, 0.2)',
-                borderRadius: '8px',
-                color: '#ef4444',
-                fontSize: '14px',
-                fontWeight: '600',
-                cursor: 'pointer',
-                transition: 'all 0.3s'
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.background = 'rgba(239, 68, 68, 0.2)';
-                e.currentTarget.style.transform = 'translateY(-2px)';
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.background = 'rgba(239, 68, 68, 0.1)';
-                e.currentTarget.style.transform = 'translateY(0)';
-              }}
+          <div className="flex items-center gap-2 sm:gap-3">
+            <Link
+              to="/verify"
+              className="hidden md:inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-900"
             >
-              Logout
+              <ExternalLink className="h-3.5 w-3.5" />
+              Public Verify Portal
+            </Link>
+
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label="Toggle theme"
+              className="rounded-xl border border-slate-200 dark:border-slate-800 p-2 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-900 transition"
+            >
+              {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
+
+            <div className="hidden sm:flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-slate-900 px-3 py-1.5">
+              <div className="flex h-6 w-6 items-center justify-center rounded-full bg-blue-600 text-xs font-bold text-white">
+                {user?.username?.charAt(0).toUpperCase() || 'U'}
+              </div>
+              <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                {user?.username}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-red-500/10 px-3 py-2 text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-500/20 transition"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Sign Out</span>
             </button>
           </div>
-        </nav>
+        </div>
+      </nav>
 
-        {/* Main Content */}
-        <div style={{ padding: '40px 32px', maxWidth: '1400px', margin: '0 auto' }}>
-          {/* Welcome Section */}
-          <div style={{ marginBottom: '40px', animation: 'slideDown 0.5s ease-out' }}>
-            <h2 style={{
-              fontSize: '32px',
-              fontWeight: '700',
-              marginBottom: '8px'
-            }}>
-              Welcome back, {user?.username}! 👋
-            </h2>
-            <p style={{ color: '#9ca3af', fontSize: '16px' }}>
-              Here's what's happening with your blockchain today.
-            </p>
+      <main className="mx-auto max-w-6xl px-4 sm:px-6 py-8 space-y-6">
+        {/* Stats Row */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-5">
+            <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+              Total Chain Blocks
+            </div>
+            <div className="mt-2 text-3xl font-extrabold text-slate-900 dark:text-white">
+              {loading ? '—' : totalBlocks}
+            </div>
           </div>
 
-          {/* Stats Cards */}
-          {loading ? (
-            <div style={{ textAlign: 'center', padding: '60px' }}>
-              <div style={{
-                width: '48px',
-                height: '48px',
-                border: '4px solid rgba(59, 130, 246, 0.3)',
-                borderTopColor: '#3b82f6',
-                borderRadius: '50%',
-                margin: '0 auto',
-                animation: 'spin 0.8s linear infinite'
-              }}></div>
-              <p style={{ color: '#6b7280', marginTop: '16px' }}>Loading your data...</p>
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-5">
+            <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+              My Documents
             </div>
-          ) : (
-            <>
-              <div style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))',
-                gap: '24px',
-                marginBottom: '40px',
-                animation: 'fadeIn 0.6s ease-out'
-              }}>
-                {/* Total Blocks Card */}
-                <div className="stat-card" style={{
-                  background: 'linear-gradient(135deg, rgba(59, 130, 246, 0.1), rgba(59, 130, 246, 0.05))',
-                  border: '1px solid rgba(59, 130, 246, 0.2)',
-                  borderRadius: '16px',
-                  padding: '24px',
-                  position: 'relative',
-                  overflow: 'hidden'
-                }}>
-                  <div style={{
-                    position: 'absolute',
-                    top: '-20px',
-                    right: '-20px',
-                    width: '100px',
-                    height: '100px',
-                    background: 'radial-gradient(circle, rgba(59, 130, 246, 0.2), transparent)',
-                    borderRadius: '50%',
-                    filter: 'blur(20px)'
-                  }}></div>
-                  <div style={{ position: 'relative' }}>
-                    <div style={{
-                      width: '48px',
-                      height: '48px',
-                      background: 'rgba(59, 130, 246, 0.2)',
-                      borderRadius: '12px',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      marginBottom: '16px'
-                    }}>
-                      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#3b82f6" strokeWidth="2">
-                        <rect x="3" y="3" width="7" height="7"/>
-                        <rect x="14" y="3" width="7" height="7"/>
-                        <rect x="14" y="14" width="7" height="7"/>
-                        <rect x="3" y="14" width="7" height="7"/>
-                      </svg>
-                    </div>
-                    <h3 style={{
-                      fontSize: '36px',
-                      fontWeight: '700',
-                      color: '#3b82f6',
-                      marginBottom: '4px'
-                    }}>
-                      {stats.totalBlocks}
-                    </h3>
-                    <p style={{ color: '#9ca3af', fontSize: '14px', fontWeight: '500' }}>
-                      Total Blocks
-                    </p>
-                  </div>
-                </div>
+            <div className="mt-2 text-3xl font-extrabold text-blue-600 dark:text-blue-400">
+              {loading ? '—' : documents.length}
+            </div>
+          </div>
 
-                {/* My Documents Card */}
-                <div className="stat-card" style={{
-                  background: 'linear-gradient(135deg, rgba(139, 92, 246, 0.1), rgba(139, 92, 246, 0.05))',
-                  border: '1px solid rgba(139, 92, 246, 0.2)',
-                  borderRadius: '16px',
-                  padding: '24px',
-                  position: 'relative',
-                  overflow: 'hidden'
-                }}>
-                  <div style={{
-                    position: 'absolute',
-                    top: '-20px',
-                    right: '-20px',
-                    width: '100px',
-                    height: '100px',
-                    background: 'radial-gradient(circle, rgba(139, 92, 246, 0.2), transparent)',
-                    borderRadius: '50%',
-                    filter: 'blur(20px)'
-                  }}></div>
-                  <div style={{ position: 'relative' }}>
-                    <div style={{
-                      width: '48px',
-                      height: '48px',
-                      background: 'rgba(139, 92, 246, 0.2)',
-                      borderRadius: '12px',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      marginBottom: '16px'
-                    }}>
-                      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#8b5cf6" strokeWidth="2">
-                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
-                        <polyline points="14 2 14 8 20 8"/>
-                      </svg>
-                    </div>
-                    <h3 style={{
-                      fontSize: '36px',
-                      fontWeight: '700',
-                      color: '#8b5cf6',
-                      marginBottom: '4px'
-                    }}>
-                      {stats.myDocuments}
-                    </h3>
-                    <p style={{ color: '#9ca3af', fontSize: '14px', fontWeight: '500' }}>
-                      My Documents
-                    </p>
-                  </div>
-                </div>
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-5">
+            <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+              Active Verified
+            </div>
+            <div className="mt-2 text-3xl font-extrabold text-emerald-600 dark:text-emerald-400">
+              {loading ? '—' : activeVerifiedCount}
+            </div>
+          </div>
 
-                {/* Verified Card */}
-                <div className="stat-card" style={{
-                  background: 'linear-gradient(135deg, rgba(16, 185, 129, 0.1), rgba(16, 185, 129, 0.05))',
-                  border: '1px solid rgba(16, 185, 129, 0.2)',
-                  borderRadius: '16px',
-                  padding: '24px',
-                  position: 'relative',
-                  overflow: 'hidden'
-                }}>
-                  <div style={{
-                    position: 'absolute',
-                    top: '-20px',
-                    right: '-20px',
-                    width: '100px',
-                    height: '100px',
-                    background: 'radial-gradient(circle, rgba(16, 185, 129, 0.2), transparent)',
-                    borderRadius: '50%',
-                    filter: 'blur(20px)'
-                  }}></div>
-                  <div style={{ position: 'relative' }}>
-                    <div style={{
-                      width: '48px',
-                      height: '48px',
-                      background: 'rgba(16, 185, 129, 0.2)',
-                      borderRadius: '12px',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      marginBottom: '16px'
-                    }}>
-                      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#10b981" strokeWidth="2">
-                        <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
-                        <polyline points="22 4 12 14.01 9 11.01"/>
-                      </svg>
-                    </div>
-                    <h3 style={{
-                      fontSize: '36px',
-                      fontWeight: '700',
-                      color: '#10b981',
-                      marginBottom: '4px'
-                    }}>
-                      {stats.verified}
-                    </h3>
-                    <p style={{ color: '#9ca3af', fontSize: '14px', fontWeight: '500' }}>
-                      Verified Documents
-                    </p>
-                  </div>
-                </div>
-              </div>
-
-              {/* Action Tabs */}
-              <div style={{
-                background: 'rgba(17, 24, 39, 0.6)',
-                backdropFilter: 'blur(20px)',
-                border: '1px solid rgba(255, 255, 255, 0.1)',
-                borderRadius: '16px',
-                padding: '32px',
-                animation: 'fadeIn 0.8s ease-out'
-              }}>
-                {/* Tab Navigation */}
-                <div style={{
-                  display: 'flex',
-                  gap: '8px',
-                  marginBottom: '32px',
-                  borderBottom: '1px solid rgba(255, 255, 255, 0.1)',
-                  paddingBottom: '16px'
-                }}>
-                  {['overview', 'upload', 'verify', 'explorer'].map((tab) => (
-                    <button
-                      key={tab}
-                      onClick={() => setActiveTab(tab)}
-                      style={{
-                        padding: '12px 24px',
-                        background: activeTab === tab ? 'rgba(59, 130, 246, 0.1)' : 'transparent',
-                        border: activeTab === tab ? '1px solid rgba(59, 130, 246, 0.3)' : '1px solid transparent',
-                        borderRadius: '8px',
-                        color: activeTab === tab ? '#3b82f6' : '#9ca3af',
-                        fontSize: '14px',
-                        fontWeight: '600',
-                        cursor: 'pointer',
-                        transition: 'all 0.3s',
-                        textTransform: 'capitalize'
-                      }}
-                      onMouseEnter={(e) => {
-                        if (activeTab !== tab) {
-                          e.currentTarget.style.color = '#fff';
-                        }
-                      }}
-                      onMouseLeave={(e) => {
-                        if (activeTab !== tab) {
-                          e.currentTarget.style.color = '#9ca3af';
-                        }
-                      }}
-                    >
-                      {tab}
-                    </button>
-                  ))}
-                </div>
-
-                {/* Tab Content */}
-                <div>
-                  {activeTab === 'overview' && (
-                    <div style={{ textAlign: 'center', padding: '60px 20px' }}>
-                      <h3 style={{ fontSize: '24px', fontWeight: '700', marginBottom: '12px' }}>
-                        Your Blockchain Dashboard
-                      </h3>
-                      <p style={{ color: '#9ca3af', marginBottom: '32px' }}>
-                        Upload, verify, and manage your documents securely on the blockchain.
-                      </p>
-                      <div style={{ display: 'flex', gap: '16px', justifyContent: 'center' }}>
-                        <button
-                          onClick={() => setActiveTab('upload')}
-                          style={{
-                            padding: '14px 32px',
-                            background: 'linear-gradient(135deg, #3b82f6, #8b5cf6)',
-                            border: 'none',
-                            borderRadius: '10px',
-                            color: '#fff',
-                            fontSize: '15px',
-                            fontWeight: '600',
-                            cursor: 'pointer',
-                            transition: 'all 0.3s',
-                            boxShadow: '0 10px 30px rgba(59, 130, 246, 0.3)'
-                          }}
-                          onMouseEnter={(e) => e.currentTarget.style.transform = 'translateY(-2px)'}
-                          onMouseLeave={(e) => e.currentTarget.style.transform = 'translateY(0)'}
-                        >
-                          Upload Document
-                        </button>
-                        <button
-                          onClick={() => setActiveTab('verify')}
-                          style={{
-                            padding: '14px 32px',
-                            background: 'rgba(59, 130, 246, 0.1)',
-                            border: '1px solid rgba(59, 130, 246, 0.3)',
-                            borderRadius: '10px',
-                            color: '#3b82f6',
-                            fontSize: '15px',
-                            fontWeight: '600',
-                            cursor: 'pointer',
-                            transition: 'all 0.3s'
-                          }}
-                          onMouseEnter={(e) => {
-                            e.currentTarget.style.background = 'rgba(59, 130, 246, 0.2)';
-                            e.currentTarget.style.transform = 'translateY(-2px)';
-                          }}
-                          onMouseLeave={(e) => {
-                            e.currentTarget.style.background = 'rgba(59, 130, 246, 0.1)';
-                            e.currentTarget.style.transform = 'translateY(0)';
-                          }}
-                        >
-                          Verify Document
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {activeTab === 'upload' && (
-                     <NewUploadDocument onUploadSuccess={loadStats} />
-                  )}
-
-                  {activeTab === 'verify' && (
-                    <NewVerifyDocument />
-                  )}
-
-                  {activeTab === 'explorer' && (
-                    <NewBlockchainExplorer />
-                  )}
-                </div>
-              </div>
-            </>
-          )}
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-5">
+            <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+              Ledger Integrity
+            </div>
+            <div className="mt-2 flex items-center gap-2 text-lg font-bold text-emerald-600 dark:text-emerald-400">
+              <CheckCircle2 className="h-5 w-5" />
+              {chainValid ? 'Valid PoW' : 'Invalid'}
+            </div>
+          </div>
         </div>
-      </div>
-    </>
+
+        {/* Navigation Tabs */}
+        <div className="flex gap-1.5 overflow-x-auto pb-1">
+          {tabs.map((tab) => (
+            <button
+              key={tab.key}
+              type="button"
+              onClick={() => setActiveTab(tab.key)}
+              className={`inline-flex items-center gap-2 whitespace-nowrap rounded-xl px-4 py-2.5 text-sm font-semibold transition ${
+                activeTab === tab.key
+                  ? 'bg-blue-600 text-white shadow-sm'
+                  : 'border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              {tab.icon}
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Active Tab Surface */}
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 p-5 sm:p-8 shadow-sm">
+          {activeTab === 'overview' && (
+            <div className="space-y-6">
+              <div>
+                <h2 className="text-xl font-bold text-slate-900 dark:text-white">
+                  Welcome back, {user?.username}
+                </h2>
+                <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                  Anchor SHA-256 document fingerprints to your persistent Proof-of-Work ledger,
+                  share public verification links, or test immutability with the live Tamper
+                  Simulator.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('notarize')}
+                  className="text-left rounded-2xl border border-blue-500/20 bg-blue-500/5 p-5 hover:border-blue-500/50 transition"
+                >
+                  <UploadCloud className="h-6 w-6 text-blue-600 dark:text-blue-400 mb-3" />
+                  <div className="font-bold text-slate-900 dark:text-white">
+                    Notarize a Document
+                  </div>
+                  <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+                    Hash locally in your browser (zero-knowledge) and mine onto the blockchain.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('verify')}
+                  className="text-left rounded-2xl border border-emerald-500/20 bg-emerald-500/5 p-5 hover:border-emerald-500/50 transition"
+                >
+                  <ShieldCheck className="h-6 w-6 text-emerald-600 dark:text-emerald-400 mb-3" />
+                  <div className="font-bold text-slate-900 dark:text-white">
+                    Verify Authenticity
+                  </div>
+                  <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+                    Drop a file or paste a SHA-256 hash to check proof and revocation status.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('explorer')}
+                  className="text-left rounded-2xl border border-purple-500/20 bg-purple-500/5 p-5 hover:border-purple-500/50 transition"
+                >
+                  <Boxes className="h-6 w-6 text-purple-600 dark:text-purple-400 mb-3" />
+                  <div className="font-bold text-slate-900 dark:text-white">
+                    Explore &amp; Tamper Lab
+                  </div>
+                  <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+                    Inspect every block and test how tampering breaks cryptographic chain links.
+                  </p>
+                </button>
+              </div>
+
+              {documents.length > 0 && (
+                <div>
+                  <div className="flex items-center justify-between mb-3">
+                    <h3 className="text-sm font-bold uppercase tracking-wider text-slate-500">
+                      Recent Notarizations
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('documents')}
+                      className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+                    >
+                      View all ({documents.length}) &rarr;
+                    </button>
+                  </div>
+                  <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800">
+                    {documents.slice(0, 3).map((doc) => (
+                      <div
+                        key={doc.id}
+                        className="flex items-center justify-between gap-3 px-4 py-3 text-sm"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-semibold text-slate-900 dark:text-white truncate">
+                            {doc.filename}
+                          </p>
+                          <p className="text-xs text-slate-500">
+                            Block #{doc.block_index} · {new Date(doc.uploaded_at).toLocaleString()}
+                          </p>
+                        </div>
+                        <span
+                          className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                            doc.is_revoked
+                              ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                              : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                          }`}
+                        >
+                          {doc.is_revoked ? 'Revoked' : 'Verified'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeTab === 'notarize' && (
+            <NewUploadDocument onUploadSuccess={() => void loadData()} />
+          )}
+
+          {activeTab === 'documents' && (
+            <MyDocuments
+              documents={documents}
+              onChanged={() => void loadData()}
+              onGoNotarize={() => setActiveTab('notarize')}
+            />
+          )}
+
+          {activeTab === 'verify' && <NewVerifyDocument />}
+
+          {activeTab === 'explorer' && <NewBlockchainExplorer />}
+        </div>
+      </main>
+    </div>
   );
 };
 

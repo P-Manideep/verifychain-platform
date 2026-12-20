@@ -1,24 +1,39 @@
+from typing import List
 from pydantic_settings import BaseSettings
-from typing import Optional
+
 
 class Settings(BaseSettings):
     # App
     app_name: str = "VerifyChain"
-    app_version: str = "1.0.0"
-    debug: bool = True
-    
+    app_version: str = "2.0.0"
+    debug: bool = False
+
     # Database
     database_url: str = "sqlite:///./verifychain.db"
-    
+
     # Security
-    secret_key: str = "your-secret-key-change-this-min-32-chars"
+    secret_key: str = "dev-only-insecure-secret-key-change-in-production-32chars"
     algorithm: str = "HS256"
-    access_token_expire_minutes: int = 30
-    
-    # CORS
-    cors_origins: list = ["http://localhost:3000", "http://localhost:5173"]
-    
+    access_token_expire_minutes: int = 60
+
+    # CORS (comma-separated origins)
+    allowed_origins: str = "http://localhost:5173,http://localhost:3000"
+
+    # Limits & Blockchain
+    max_upload_size_mb: int = 20
+    blockchain_difficulty: int = 4
+
+    @property
+    def cors_origins_list(self) -> List[str]:
+        return [
+            origin.strip().rstrip("/")
+            for origin in self.allowed_origins.split(",")
+            if origin.strip()
+        ]
+
     class Config:
         env_file = ".env"
+        extra = "ignore"
+
 
 settings = Settings()
